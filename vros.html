@@ -27,7 +27,22 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 const $=s=>document.querySelector(s), video=$('#cam'), cv=$('#c'), g=cv.getContext('2d'), frames=[...document.querySelectorAll('.yt')];
 const S=800;                       // each eye draws in an 800x800 square
 let W,H,eye,scale,hand=false,cx=400,cy=400,pinch=false,clicked=false;
-let screen='home',buttons=[],hover='',since=0,score=0,items=[],playing=true,vid=0,end=0,lastSeen=-1,lastRun=0,lm,calc='',strokes=[],drawing=false,room=true;
+let screen='home',buttons=[],hover='',since=0,score=0,items=[],playing=true,vid=0,end=0,lastSeen=-1,lastRun=0,lm,calc='',strokes=[],drawing=false,room=true,target='yt',results=[],lines=[],title='',sheet=0,info='',req=0;
+async function wiki(params){
+  const d=await (await fetch('https://en.wikipedia.org/w/api.php?'+new URLSearchParams({action:'query',format:'json',origin:'*',...params}))).json();
+  if(d.error)throw new Error(d.error.info);return d.query;}
+async function searchWiki(q){const n=++req;results=[];lines=[];info='Loading...';
+  try{const r=(await wiki({list:'search',srsearch:q,srlimit:5})).search;if(n!==req)return;results=r;info=r.length?'':'Nothing found';}
+  catch(e){if(n===req)info='Could not load. Check internet.';}
+  layout();}
+async function openPage(id){const n=++req;info='Loading...';results=[];layout();
+  try{const p=(await wiki({prop:'extracts',explaintext:1,pageids:id})).pages[id];if(n!==req)return;
+    title=p.title;lines=[];sheet=0;info='';g.font='24px system-ui';
+    for(const para of p.extract.split('\n').filter(Boolean)){let line='';
+      for(const w of para.split(' ')){if(line&&g.measureText(line+' '+w).width>680){lines.push(line);line=w;}else line=line?line+' '+w:w;}
+      lines.push(line,'');}
+  }catch(e){if(n===req)info='Could not load. Check internet.';}
+  layout();}
 let vids=[],list=[],page=0,query='',note='',key=new URLSearchParams(location.hash.slice(1)).get('key')||'';
 $('#key').value=key;
 async function fetchVideos(q){
@@ -56,9 +71,16 @@ function go(s){screen=s;score=0;items=[];end=performance.now()+45000;hover='';
 function btn(label,x,y,w,h,fn){buttons.push({label,x,y,w,h,fn});}
 function layout(){buttons=[];
   if(screen==='home'){
-    const apps=[['YouTube',()=>{go('browse');fetchVideos(query);}],['Chrome',()=>location.href='https://www.google.com'],['Facebook',()=>location.href='https://m.facebook.com'],
+    const apps=[['YouTube',()=>{target='yt';go('browse');fetchVideos(query);}],['Browser',()=>{target='wiki';query='';go('type');}],['Facebook',()=>location.href='https://m.facebook.com'],
       ['Bubble pop',()=>go('bubbles')],['Fruit catch',()=>go('catch')],['Paint',()=>{go('paint');strokes=[];}],['Calculator',()=>{go('calc');calc='';}],[room?'Room off':'Room on',()=>room=!room]];
     apps.forEach(([l,f],n)=>btn(l,70+(n%3)*230,230+Math.floor(n/3)*160,200,130,f));
+  }else if(screen==='wiki'){
+    btn('Search',150,690,240,80,()=>{query='';go('type');});
+    btn('Home',410,690,240,80,()=>go('home'));
+    if(lines.length){
+      btn('Up',150,595,240,75,()=>sheet=Math.max(0,sheet-1));
+      btn('Down',410,595,240,75,()=>sheet=Math.min(Math.ceil(lines.length/13)-1,sheet+1));
+    }else results.forEach((r,n)=>btn(r.title.length>40?r.title.slice(0,39)+'…':r.title,60,90+n*112,680,96,()=>openPage(r.pageid)));
   }else if(screen==='calc'){
     [...'789/456*123-0.=+'].forEach((k,n)=>btn(k,190+(n%4)*108,190+Math.floor(n/4)*108,96,96,()=>{
       if(k!=='='){calc=(calc==='Error'?'':calc)+k;return;}
@@ -72,7 +94,7 @@ function layout(){buttons=[];
     [...'abcdefghijklmnopqrstuvwxyz0123456789'].forEach((k,n)=>btn(k,44+(n%6)*120,170+Math.floor(n/6)*82,110,74,()=>query+=k));
     btn('Space',40,680,170,80,()=>query+=' ');
     btn('Delete',220,680,170,80,()=>query=query.slice(0,-1));
-    btn('Search',400,680,170,80,()=>{go('browse');fetchVideos(query);});
+    btn('Search',400,680,170,80,()=>{if(target==='wiki'){if(!query.trim())return;go('wiki');searchWiki(query);}else{go('browse');fetchVideos(query);}});
     btn('Home',580,680,170,80,()=>go('home'));
   }else if(screen==='browse'){
     btn('Search',40,30,230,90,()=>{query='';go('type');});
@@ -124,6 +146,11 @@ function drawEye(i,now){
     g.fillStyle='rgba(20,28,48,.72)';g.beginPath();g.roundRect(20,20,760,760,48);g.fill();g.restore();}
   g.save();if(screen!=='yt')g.translate(i?-6:6,0);
   if(screen==='home'){text('VR Home',400,100,56);text(new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),400,165,30);}
+  if(screen==='wiki'){
+    if(info)text(info,400,400,32);
+    else if(lines.length){text(title.slice(0,40),400,70,34);g.textAlign='left';g.font='24px system-ui';g.fillStyle='#fff';
+      lines.slice(sheet*13,sheet*13+13).forEach((l,n)=>g.fillText(l,60,130+n*35));}
+    else text('Wikipedia results',400,55,28);}
   if(screen==='calc')text(calc.slice(-18)||'0',400,110,52);
   if(screen==='paint'){text('Pinch and move to draw',400,70,30);g.strokeStyle='#ffb703';g.lineWidth=10;g.lineCap=g.lineJoin='round';
     for(const l of strokes){g.beginPath();l.forEach(([x,y],n)=>n?g.lineTo(x,y):g.moveTo(x,y));g.stroke();}}
