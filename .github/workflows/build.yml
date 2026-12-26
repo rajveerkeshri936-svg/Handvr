@@ -1,0 +1,222 @@
+name: Build VR APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Make project
+        run: |
+          mkdir -p app/src/main/java/com/handvr/browser
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'VRBrowser'
+          include ':app'
+          END
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.handvr.browser'
+              compileSdk 35
+              defaultConfig { applicationId 'com.handvr.browser'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
+          }
+          END
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <application android:label="VR Browser" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+          cat > app/src/main/java/com/handvr/browser/MainActivity.java <<'END'
+          package com.handvr.browser;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.graphics.*;
+          import android.os.*;
+          import android.view.*;
+          import android.webkit.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              private static final String HOME = "<meta name=viewport content='width=device-width,initial-scale=1'><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;perspective:600px;background:linear-gradient(#3a506b,#0b132b);font-family:sans-serif}div{display:grid;grid-template-columns:repeat(4,1fr);gap:3vw;width:92vw;transform:rotateX(10deg)}a{color:#fff;text-decoration:none;text-align:center;padding:9vh 0;border-radius:18px;font-size:3.6vw;box-shadow:0 12px 20px #0008}a:active{transform:scale(1.1)}</style><div><a href='https://m.youtube.com' style='background:#e5383b'>YouTube</a><a href='https://www.google.com' style='background:#3a86ff'>Google</a><a href='https://m.facebook.com' style='background:#4361ee'>Facebook</a><a href='https://www.instagram.com' style='background:#c9318f'>Instagram</a><a href='https://maps.google.com' style='background:#2a9d8f'>Maps</a><a href='https://www.wikipedia.org' style='background:#6c757d'>Wikipedia</a><a href='https://poki.com' style='background:#f77f00'>Games</a><a href='https://play2048.co' style='background:#b08968'>2048</a></div>";
+              private static final String TRACKER = "<body style='margin:0;background:#14213d;overflow:hidden'><video id=v playsinline muted autoplay style='width:100vw;height:100vh;object-fit:cover'></video>"
+                  + "<script type=module>"
+                  + "const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';"
+                  + "try{const v=document.getElementById('v');"
+                  + "v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:320},height:{ideal:240}}});await v.play();"
+                  + "const V=await import(base+'/vision_bundle.mjs');const f=await V.FilesetResolver.forVisionTasks(base+'/wasm');"
+                  + "const lm=await V.HandLandmarker.createFromOptions(f,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:1});"
+                  + "Hand.status('Show your hand');let pinch=false;const map=n=>Math.max(0,Math.min(1,(n-0.5)*1.6+0.5));"
+                  + "const step=()=>{const p=lm.detectForVideo(v,performance.now()).landmarks[0];"
+                  + "if(p){const d=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y);const r=d(4,8)/d(0,9);if(r<0.3)pinch=true;else if(r>0.5)pinch=false;Hand.move(map(p[8].x),map(p[8].y),pinch);}"
+                  + "else{pinch=false;Hand.lost();}setTimeout(step,50);};step();"
+                  + "}catch(e){Hand.status('Hand tracking failed: '+e.message);}"
+                  + "</script>";
+
+              private WebView web, camera;
+              private FrameLayout stage;
+              private ImageView copy;
+              private TextView status;
+              private Dot dot;
+              private Bitmap bitmap;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private boolean running, down, dragging;
+              private long downTime;
+              private float x, y, startX, startY;
+
+              static class Dot extends View {
+                  private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  float x = -100, y = -100;
+                  boolean pinch;
+                  Dot(Context c) { super(c); }
+                  @Override protected void onDraw(Canvas canvas) {
+                      paint.setColor(Color.WHITE);
+                      canvas.drawCircle(x, y, pinch ? 14 : 24, paint);
+                      paint.setColor(Color.rgb(251, 86, 7));
+                      canvas.drawCircle(x, y, 9, paint);
+                  }
+              }
+
+              private final Runnable mirror = new Runnable() {
+                  public void run() {
+                      if (!running) return;
+                      int w = stage.getWidth(), h = stage.getHeight();
+                      if (w == 0 || h == 0) { handler.postDelayed(this, 100); return; }
+                      if (bitmap == null || bitmap.getWidth() != w || bitmap.getHeight() != h)
+                          bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                      int[] p = new int[2];
+                      stage.getLocationInWindow(p);
+                      PixelCopy.request(getWindow(), new Rect(p[0], p[1], p[0] + w, p[1] + h), bitmap, result -> {
+                          if (result == PixelCopy.SUCCESS) { copy.setImageBitmap(bitmap); copy.invalidate(); }
+                          handler.postDelayed(this, 33);
+                      }, handler);
+                  }
+              };
+
+              class Bridge {
+                  @JavascriptInterface public void move(float nx, float ny, boolean pinch) { runOnUiThread(() -> hand(nx, ny, pinch)); }
+                  @JavascriptInterface public void lost() { runOnUiThread(() -> release(MotionEvent.ACTION_CANCEL)); }
+                  @JavascriptInterface public void status(String text) { runOnUiThread(() -> status.setText(text)); }
+              }
+
+              private void send(int action, float px, float py) {
+                  MotionEvent e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, px, py, 0);
+                  stage.dispatchTouchEvent(e);
+                  e.recycle();
+              }
+
+              private void release(int action) {
+                  if (!down) return;
+                  down = false;
+                  send(action, dragging ? x : startX, dragging ? y : startY);
+              }
+
+              private void hand(float nx, float ny, boolean pinch) {
+                  x += (nx * stage.getWidth() - x) * 0.5f;
+                  y += (ny * stage.getHeight() - y) * 0.5f;
+                  dot.x = x; dot.y = y; dot.pinch = pinch;
+                  dot.invalidate();
+                  if (pinch && !down) {
+                      down = true; dragging = false; startX = x; startY = y;
+                      downTime = SystemClock.uptimeMillis();
+                      send(MotionEvent.ACTION_DOWN, x, y);
+                  } else if (pinch) {
+                      if (Math.hypot(x - startX, y - startY) > 45) dragging = true;
+                      if (dragging) send(MotionEvent.ACTION_MOVE, x, y);
+                  } else release(MotionEvent.ACTION_UP);
+              }
+
+              private Button button(String text, int gravity, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setOnClickListener(v -> action.run());
+                  stage.addView(b, new FrameLayout.LayoutParams(220, 100, gravity));
+                  return b;
+              }
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  stage = new FrameLayout(this);
+
+                  camera = new WebView(this);
+                  camera.getSettings().setJavaScriptEnabled(true);
+                  camera.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  camera.addJavascriptInterface(new Bridge(), "Hand");
+                  camera.setWebChromeClient(new WebChromeClient() {
+                      @Override public void onPermissionRequest(PermissionRequest request) {
+                          if (request.getOrigin().toString().startsWith("https://tracker.invalid"))
+                              request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                          else request.deny();
+                      }
+                  });
+                  stage.addView(camera);
+
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient());
+                  FrameLayout.LayoutParams panel = new FrameLayout.LayoutParams(-1, -1);
+                  panel.setMargins(50, 110, 50, 110);
+                  stage.addView(web, panel);
+                  loadHome();
+
+                  status = new TextView(this);
+                  status.setTextColor(Color.WHITE);
+                  status.setText("Starting camera...");
+                  stage.addView(status, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                  button("Back", Gravity.BOTTOM | Gravity.LEFT, () -> { if (web.canGoBack()) web.goBack(); else loadHome(); });
+                  button("Home", Gravity.BOTTOM | Gravity.RIGHT, this::loadHome);
+                  dot = new Dot(this);
+                  dot.setElevation(100);
+                  dot.setOutlineProvider(null);
+                  stage.addView(dot, new FrameLayout.LayoutParams(-1, -1));
+
+                  copy = new ImageView(this);
+                  copy.setScaleType(ImageView.ScaleType.FIT_XY);
+                  LinearLayout row = new LinearLayout(this);
+                  row.addView(stage, new LinearLayout.LayoutParams(0, -1, 1));
+                  row.addView(copy, new LinearLayout.LayoutParams(0, -1, 1));
+                  setContentView(row);
+
+                  if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera();
+                  else requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+              }
+
+              @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+                  if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startCamera();
+                  else status.setText("Allow camera in app settings");
+              }
+
+              private void startCamera() { camera.loadDataWithBaseURL("https://tracker.invalid/", TRACKER, "text/html", "utf-8", null); }
+              private void loadHome() { web.loadDataWithBaseURL("https://home.invalid/", HOME, "text/html", "utf-8", null); }
+
+              @Override protected void onResume() { super.onResume(); camera.onResume(); running = true; handler.post(mirror); }
+              @Override protected void onPause() { running = false; handler.removeCallbacks(mirror); camera.onPause(); super.onPause(); }
+              @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+          }
+          END
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VRBrowser
+          path: app/build/outputs/apk/debug/app-debug.apk
