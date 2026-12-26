@@ -1,0 +1,116 @@
+name: Build VR APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Make project
+        run: |
+          mkdir -p app/src/main/java/com/handvr/browser
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'VRBrowser'
+          include ':app'
+          END
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.handvr.browser'
+              compileSdk 35
+              defaultConfig { applicationId 'com.handvr.browser'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          END
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="VR Browser" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+          cat > app/src/main/java/com/handvr/browser/MainActivity.java <<'END'
+          package com.handvr.browser;
+
+          import android.app.Activity;
+          import android.graphics.*;
+          import android.os.*;
+          import android.view.*;
+          import android.webkit.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              private static final String HOME = "<meta name=viewport content='width=device-width,initial-scale=1'><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;perspective:600px;background:linear-gradient(#3a506b,#0b132b);font-family:sans-serif}div{display:grid;grid-template-columns:repeat(4,1fr);gap:3vw;width:92vw;transform:rotateX(10deg)}a{color:#fff;text-decoration:none;text-align:center;padding:9vh 0;border-radius:18px;font-size:3.6vw;box-shadow:0 12px 20px #0008}a:active{transform:scale(1.1)}</style><div><a href='https://m.youtube.com' style='background:#e5383b'>YouTube</a><a href='https://www.google.com' style='background:#3a86ff'>Google</a><a href='https://m.facebook.com' style='background:#4361ee'>Facebook</a><a href='https://www.instagram.com' style='background:#c9318f'>Instagram</a><a href='https://maps.google.com' style='background:#2a9d8f'>Maps</a><a href='https://www.wikipedia.org' style='background:#6c757d'>Wikipedia</a><a href='https://poki.com' style='background:#f77f00'>Games</a><a href='https://play2048.co' style='background:#b08968'>2048</a></div>";
+              private WebView web;
+              private ImageView copy;
+              private Bitmap bitmap;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private boolean running;
+
+              private final Runnable mirror = new Runnable() {
+                  public void run() {
+                      if (!running) return;
+                      int w = web.getWidth(), h = web.getHeight();
+                      if (w == 0 || h == 0) { handler.postDelayed(this, 100); return; }
+                      if (bitmap == null || bitmap.getWidth() != w || bitmap.getHeight() != h)
+                          bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                      int[] p = new int[2];
+                      web.getLocationInWindow(p);
+                      PixelCopy.request(getWindow(), new Rect(p[0], p[1], p[0] + w, p[1] + h), bitmap, result -> {
+                          if (result == PixelCopy.SUCCESS) { copy.setImageBitmap(bitmap); copy.invalidate(); }
+                          handler.postDelayed(this, 33);
+                      }, handler);
+                  }
+              };
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient());
+                  loadHome();
+                  copy = new ImageView(this);
+                  copy.setScaleType(ImageView.ScaleType.FIT_XY);
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setBackgroundColor(Color.rgb(20, 33, 61));
+                  for (View view : new View[]{web, copy}) {
+                      FrameLayout eye = new FrameLayout(this);
+                      eye.setPadding(30, 60, 30, 60);
+                      eye.addView(view);
+                      row.addView(eye, new LinearLayout.LayoutParams(0, -1, 1));
+                  }
+                  Button home = new Button(this);
+                  home.setText("Home");
+                  home.setOnClickListener(v -> loadHome());
+                  ((FrameLayout) row.getChildAt(0)).addView(home, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT));
+                  setContentView(row);
+              }
+
+              private void loadHome() { web.loadDataWithBaseURL("https://home.invalid/", HOME, "text/html", "utf-8", null); }
+
+              @Override protected void onResume() { super.onResume(); running = true; handler.post(mirror); }
+              @Override protected void onPause() { running = false; handler.removeCallbacks(mirror); super.onPause(); }
+              @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+          }
+          END
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VRBrowser
+          path: app/build/outputs/apk/debug/app-debug.apk
