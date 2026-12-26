@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Hand VR</title>
+<style>
+:root{color-scheme:dark;--bg:#14213d;--ink:#fff;--hot:#ffb703}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+#start{max-width:420px;margin:auto;padding:24px}
+input,button{box-sizing:border-box;width:100%;padding:14px;margin:6px 0;border-radius:8px;border:2px solid var(--hot);font-size:16px;background:var(--bg);color:var(--ink)}
+button{background:var(--hot);color:#14213d;font-weight:700}
+#vr{display:none;position:fixed;inset:0;background:#000;overflow:hidden;touch-action:none}
+#cam{position:absolute;width:2px;height:2px;opacity:0}
+.yt{position:absolute;border:0;pointer-events:none;display:none}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+</style></head><body>
+<div id="start">
+<h1>Hand VR</h1>
+<p>Point with your index finger. Pinch thumb and finger to click, or hold still over a button.</p>
+<input id="key" placeholder="YouTube API key (one-time setup)" autocomplete="off">
+<button id="go">Enter VR</button>
+<p id="msg" role="status"></p>
+</div>
+<div id="vr"><video id="cam" playsinline muted></video>
+<iframe class="yt" allow="autoplay"></iframe><iframe class="yt" allow="autoplay"></iframe>
+<canvas id="c"></canvas></div>
+<script type="module">
+const $=s=>document.querySelector(s), video=$('#cam'), cv=$('#c'), g=cv.getContext('2d'), frames=[...document.querySelectorAll('.yt')];
+const S=800;                       // each eye draws in an 800x800 square
+let W,H,eye,scale,hand=false,cx=400,cy=400,pinch=false,clicked=false;
+let screen='home',buttons=[],hover='',since=0,score=0,items=[],playing=true,vid=0,end=0,lastSeen=-1,lm;
+let vids=[],list=[],page=0,query='',note='',key=new URLSearchParams(location.hash.slice(1)).get('key')||'';
+$('#key').value=key;
+async function fetchVideos(q){
+  list=[];page=0;note='Loading...';
+  const u=new URL('https://www.googleapis.com/youtube/v3/'+(q?'search':'videos'));
+  u.search=new URLSearchParams({part:'snippet',maxResults:24,key,...(q?{q,type:'video',videoEmbeddable:'true'}:{chart:'mostPopular'})});
+  try{const d=await (await fetch(u)).json();if(d.error)throw new Error(d.error.message);
+    list=d.items.map(v=>{const img=new Image();img.src=v.snippet.thumbnails.medium.url;
+      const t=new DOMParser().parseFromString(v.snippet.title,'text/html').body.textContent;
+      return {id:v.id.videoId||v.id,title:t,img};});
+    note=list.length?'':'No videos found';
+  }catch(e){note='YouTube error. Check your API key.';console.error(e);}
+  layout();}
+
+function resize(){const d=Math.min(devicePixelRatio,2);W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);
+  scale=Math.min(W/2,H)/S;eye=S*scale;
+  frames.forEach((f,i)=>Object.assign(f.style,{left:(W/4+i*W/2-360*scale)+'px',top:(H/2-230*scale)+'px',width:720*scale+'px',height:405*scale+'px'}));}
+addEventListener('resize',resize);
+
+const cmd=(func)=>frames.forEach(f=>f.contentWindow.postMessage(JSON.stringify({event:'command',func,args:[]}),'*'));
+function loadVideo(){playing=true;frames.forEach((f,i)=>f.src=`https://www.youtube.com/embed/${vids[vid]}?enablejsapi=1&autoplay=1&playsinline=1&controls=0&mute=1`);}
+function go(s){screen=s;score=0;items=[];end=performance.now()+45000;hover='';
+  frames.forEach(f=>{f.style.display=s==='yt'?'block':'none';if(s!=='yt')f.src='about:blank';});
+  if(s==='yt')loadVideo();}
+
+function btn(label,x,y,w,h,fn){buttons.push({label,x,y,w,h,fn});}
+function layout(){buttons=[];
+  if(screen==='home'){
+    btn('YouTube',130,180,250,160,()=>{go('browse');fetchVideos(query);});
+    btn('Facebook',420,180,250,160,()=>location.href='https://m.facebook.com');
+    btn('Bubble pop',130,370,250,160,()=>go('bubbles'));
+    btn('Fruit catch',420,370,250,160,()=>go('catch'));
+  }else if(screen==='type'){
+    [...'abcdefghijklmnopqrstuvwxyz0123456789'].forEach((k,n)=>btn(k,44+(n%6)*120,170+Math.floor(n/6)*82,110,74,()=>query+=k));
+    btn('Space',40,680,170,80,()=>query+=' ');
+    btn('Delete',220,680,170,80,()=>query=query.slice(0,-1));
+    btn('Search',400,680,170,80,()=>{go('browse');fetchVideos(query);});
+    btn('Home',580,680,170,80,()=>go('home'));
+  }else if(screen==='browse'){
+    btn('Search',40,30,230,90,()=>{query='';go('type');});
+    btn('Trending',285,30,230,90,()=>{query='';fetchVideos('');});
+    btn('Home',530,30,230,90,()=>go('home'));
+    list.slice(page*4,page*4+4).forEach((v,n)=>{btn('v'+n,40+(n%2)*370,140+Math.floor(n/2)*260,350,245,()=>{vids=list.map(x=>x.id);vid=page*4+n;go('yt');});
+      buttons.at(-1).video=v;});
+    const pages=Math.max(1,Math.ceil(list.length/4));
+    btn('Back page',120,690,260,80,()=>page=(page+pages-1)%pages);
+    btn('Next page',420,690,260,80,()=>page=(page+1)%pages);
+  }else{
+    if(screen==='yt')btn('Videos',60,120,200,80,()=>go('browse'));
+    btn('Home',320,680,160,80,()=>go('home'));
+    if(screen==='yt'){
+      btn(playing?'Pause':'Play',60,660,160,100,()=>{cmd(playing?'pauseVideo':'playVideo');playing=!playing;});
+      btn('Sound on',230,660,80,100,()=>frames[0].contentWindow.postMessage(JSON.stringify({event:'command',func:'unMute',args:[]}),'*'));
+      btn('Next',580,660,160,100,()=>{vid=(vid+1)%vids.length;loadVideo();});
+    }
+  }}
+
+function update(now){
+  const over=buttons.find(b=>cx>b.x&&cx<b.x+b.w&&cy>b.y&&cy<b.y+b.h);
+  const id=hand&&over?over.label:'';
+  if(id!==hover){hover=id;since=now;}
+  const dwell=hover&&now-since>1300;
+  if(hover&&(clicked||dwell)){since=now+1500;clicked=false;over.fn();layout();return;}
+  clicked=false;
+  if((screen==='bubbles'||screen==='catch')&&now<end){
+    const up=screen==='bubbles';
+    if(Math.random()<.035)items.push({x:80+Math.random()*640,y:up?850:-50,v:2+Math.random()*3,c:`hsl(${Math.random()*360} 85% 60%)`});
+    items=items.filter(o=>{o.y+=up?-o.v:o.v;
+      const hit=hand&&Math.hypot(o.x-cx,(up?o.y-cy:o.y-640))<(up?55:90)&&(up||Math.abs(o.y-640)<30);
+      if(hit)score++;return !hit&&o.y>-60&&o.y<860;});
+  }}
+
+function text(t,x,y,size=30,col='#fff'){g.fillStyle=col;g.font=`700 ${size}px system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(t,x,y);}
+function circle(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+function drawEye(i,now){
+  g.save();g.translate(W/4+i*W/2-eye/2,(H-eye)/2);g.scale(scale,scale);
+  g.beginPath();g.rect(0,0,S,S);g.clip();
+  if(screen!=='yt'){g.fillStyle='#14213d';g.fillRect(0,0,S,S);}
+  if(screen==='home')text('Hand VR',400,110,56);
+  if(screen==='type')text(query||'Type your search',400,100,44);
+  if(screen==='browse'&&note)text(note,400,400,32);
+  for(const o of items)circle(o.x,o.y,40,o.c);
+  if(screen==='catch'){g.fillStyle='#ffb703';g.fillRect((hand?cx:400)-80,650,160,30);}
+  if(screen==='bubbles'||screen==='catch'){const left=Math.max(0,Math.ceil((end-now)/1000));
+    text(`Score ${score}   Time ${left}`,400,60,36);if(!left)text('Game over. Press Home to replay.',400,400,32);}
+  for(const b of buttons){const on=b.label===hover;
+    g.fillStyle=on?'#ffb703':'#243b6b';g.fillRect(b.x,b.y,b.w,b.h);
+    if(b.video){const v=b.video;if(v.img.complete&&v.img.naturalWidth)g.drawImage(v.img,b.x+5,b.y+5,b.w-10,190);
+      g.save();g.beginPath();g.rect(b.x+8,b.y+195,b.w-16,40);g.clip();g.textAlign='left';g.fillStyle=on?'#14213d':'#fff';g.font='700 22px system-ui';g.textBaseline='middle';g.fillText(v.title,b.x+8,b.y+215);g.restore();}
+    else text(b.label==='Sound on'?'🔊':b.label,b.x+b.w/2,b.y+b.h/2,30,on?'#14213d':'#fff');
+    if(on){g.fillStyle='#fff';g.fillRect(b.x,b.y+b.h-10,b.w*Math.max(0,Math.min(1,(now-since)/1300)),10);}}
+  if(hand){circle(cx,cy,pinch?12:20,'#fff');circle(cx,cy,8,'#fb5607');}
+  else text('Show your hand to the camera',400,620,28,'#ffb703');
+  g.restore();}
+
+function track(now){
+  if(video.readyState<2||video.currentTime===lastSeen)return;
+  lastSeen=video.currentTime;
+  const p=lm.detectForVideo(video,now).landmarks[0];hand=!!p;
+  if(!p){pinch=false;return;}
+  const map=v=>Math.max(0,Math.min(S,((v-.5)*1.6+.5)*S));
+  cx+=(map(p[8].x)-cx)*.45;cy+=(map(p[8].y)-cy)*.45;
+  const d=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y);
+  const r=d(4,8)/d(0,9);                 // relative to hand size
+  if(!pinch&&r<.3){pinch=true;clicked=true;}else if(pinch&&r>.5)pinch=false;}
+
+function loop(now){track(now);update(now);g.clearRect(0,0,W,H);drawEye(0,now);drawEye(1,now);requestAnimationFrame(loop);}
+
+$('#go').onclick=async()=>{
+  const b=$('#go'),msg=$('#msg');b.disabled=true;msg.textContent='Loading hand tracking...';
+  key=$('#key').value.trim();if(key)history.replaceState(null,'','#key='+encodeURIComponent(key));
+  try{
+    document.documentElement.requestFullscreen?.().then(()=>window.screen.orientation?.lock('landscape')).catch(()=>{});
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640,height:480},audio:false});
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const V=await import(base+'/vision_bundle.mjs');
+    const files=await V.FilesetResolver.forVisionTasks(base+'/wasm');
+    lm=await V.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},runningMode:'VIDEO',numHands:1});
+    $('#vr').style.display='block';$('#start').style.display='none';
+    await video.play();resize();layout();requestAnimationFrame(loop);
+  }catch(e){b.disabled=false;msg.textContent='Could not start: '+e.message+'. Open this page over https in Chrome or Safari and allow the camera.';}
+};
+</script></body></html>
